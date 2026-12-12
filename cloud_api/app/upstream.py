@@ -390,6 +390,11 @@ def _adb_times(section: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Typical gate-to-takeoff time. A scheduled departure is the gate time, so this
+# much of the wait before a takeoff is normal and not delay.
+ADB_TAXI_OUT_ALLOWANCE = timedelta(minutes=20)
+
+
 def _arrival_from_departure_delay(departure: dict[str, Any], arrival: dict[str, Any]) -> None:
     """Carry a known departure delay onto an arrival that has no live estimate.
 
@@ -399,17 +404,30 @@ def _arrival_from_departure_delay(departure: dict[str, Any], arrival: dict[str, 
     margin: UA925 on 2026-12-12 left LHR 57 minutes late and the clock showed
     19:52 against a real 21:07. The scheduled arrival plus the departure delay
     is the better guess, and it lets the widget see the flight as late.
+
+    The schedule is gate to gate, but once the aircraft is up the times we get
+    are takeoff times: ``runwayTime``, and a ``revisedTime`` they move to match
+    it. Taxiing out is in the schedule, so it is taken off before the
+    difference counts as delay. Without that, UA925 the same day (wheels up
+    17:37, gate 17:17) read 76 minutes late and showed 21:32 against 21:07.
     """
     if arrival.get("_has_revised") or arrival.get("actual_utc"):
         return
     departure_scheduled = _parse_iso(departure.get("scheduled_utc"))
-    departure_moved = _parse_iso(departure.get("actual_utc") or (
-        departure.get("estimated_utc") if departure.get("_has_revised") else None
-    ))
     arrival_scheduled = _parse_iso(arrival.get("scheduled_utc"))
-    if not (departure_scheduled and departure_moved and arrival_scheduled):
+    if not (departure_scheduled and arrival_scheduled):
         return
-    delay = departure_moved - departure_scheduled
+    takeoff = _parse_iso(departure.get("actual_utc"))
+    if takeoff is not None:
+        delay = takeoff - departure_scheduled - ADB_TAXI_OUT_ALLOWANCE
+    elif departure.get("_has_revised"):
+        # Still on the ground: their revised time is a gate estimate.
+        revised = _parse_iso(departure.get("estimated_utc"))
+        if revised is None:
+            return
+        delay = revised - departure_scheduled
+    else:
+        return
     if delay <= timedelta(0):
         # Leaving early or on time says little about the arrival; their
         # forecast, where there is one, is as good a guess as ours.
