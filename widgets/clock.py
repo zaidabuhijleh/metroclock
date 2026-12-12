@@ -682,16 +682,10 @@ class ClockWidget(Widget):
         )
 
     def _update_stocks_for_clock(self):
-        self.stocks.update()
         # Compact clock views depend on 1D data for price + delta display.
-        for sym in self._stock_symbols():
-            key = (sym, "1D")
-            if key in getattr(self.stocks, "cache", {}):
-                continue
-            try:
-                self.stocks._fetch_chart(sym, "1D")
-            except Exception:
-                pass
+        # Queued on the Stocks widget's own worker (with its refresh schedule
+        # and backoff) so a bad symbol or no network never blocks this thread.
+        self.stocks.ensure_daily_quotes()
 
     def _update_pomodoro_for_clock(self):
         try:
@@ -2166,14 +2160,12 @@ class ClockWidget(Widget):
         return ["AAPL", "TSLA", "NVDA", "SPY"]
 
     def _stock_data(self, symbol, timeframe="1D"):
-        cache = getattr(self.stocks, "cache", {})
-        exact = cache.get((symbol, timeframe))
-        if exact:
-            return exact
-        for (sym, _tf), data in cache.items():
-            if sym == symbol and data:
-                return data
-        return None
+        # Only the requested timeframe: falling back to another one would show
+        # a week's or month's change as the day's change.
+        snap = self.stocks.snapshot(symbol, timeframe)
+        if snap.get("status") != "ok":
+            return None
+        return {"last_price": snap["price"], "prev_close": snap["prev_close"]}
 
     def _draw_widget_stocks(self, draw, x, y, w, h, focused=False, scroll_mode="metro"):
         symbols = self._stock_symbols()
@@ -2191,10 +2183,10 @@ class ClockWidget(Widget):
 
             last = data.get("last_price")
             prev = data.get("prev_close")
-            change = self.stocks._change(last, prev) if hasattr(self.stocks, "_change") else 0.0
-            pct = self.stocks._fmt_pct(last, prev, signed=False) if hasattr(self.stocks, "_fmt_pct") else "--%"
-            price = self.stocks._fmt_price(last) if hasattr(self.stocks, "_fmt_price") else str(last)
-            color = self._stock_change_color(change)
+            direction = self.stocks.direction(last, prev)
+            pct = self.stocks._fmt_pct(last, prev, signed=True)
+            price = self.stocks._fmt_price(last)
+            color = self.stocks.direction_color(direction)
 
             self._draw_text_box(draw, (x, y + 13, w, max(1, h - 21)), price, self.COLOR_MAIN)
             self._draw_text_box(draw, (x, y + h - 8, w, 8), pct, color)
@@ -2211,11 +2203,11 @@ class ClockWidget(Widget):
 
             last = data.get("last_price")
             prev = data.get("prev_close")
-            change = self.stocks._change(last, prev) if hasattr(self.stocks, "_change") else 0.0
-            price = self.stocks._fmt_price(last) if hasattr(self.stocks, "_fmt_price") else str(last)
-            pct = self.stocks._fmt_pct(last, prev, signed=False) if hasattr(self.stocks, "_fmt_pct") else "--%"
+            direction = self.stocks.direction(last, prev)
+            price = self.stocks._fmt_price(last)
+            pct = self.stocks._fmt_pct(last, prev, signed=True)
             text = f"{symbol} {price} {pct}"
-            color = self._stock_change_color(change)
+            color = self.stocks.direction_color(direction)
             scroll_key = f"stocks-mini:metro:{symbol}"
             if self._stocks_mini_last_symbol != symbol:
                 self._stocks_mini_last_symbol = symbol
@@ -2261,10 +2253,10 @@ class ClockWidget(Widget):
                 continue
             last = data.get("last_price")
             prev = data.get("prev_close")
-            change = self.stocks._change(last, prev) if hasattr(self.stocks, "_change") else 0.0
-            price = self.stocks._fmt_price(last) if hasattr(self.stocks, "_fmt_price") else str(last)
-            pct = self.stocks._fmt_pct(last, prev, signed=False) if hasattr(self.stocks, "_fmt_pct") else "--%"
-            color = self._stock_change_color(change)
+            direction = self.stocks.direction(last, prev)
+            price = self.stocks._fmt_price(last)
+            pct = self.stocks._fmt_pct(last, prev, signed=True)
+            color = self.stocks.direction_color(direction)
             parts.append((f"{sym} {price} {pct}", color))
 
         if not parts:
@@ -2281,18 +2273,6 @@ class ClockWidget(Widget):
             key=f"stocks:ticker:{ticker_key}",
             speed=18.0,
         )
-
-    def _stock_change_color(self, change):
-        if hasattr(self.stocks, "_change_color"):
-            try:
-                return self.stocks._change_color(change)
-            except Exception:
-                pass
-        if change > 0:
-            return self.COLOR_UP
-        if change < 0:
-            return self.COLOR_DOWN
-        return self.COLOR_DIM
 
     def _draw_widget_flight(self, draw, x, y, w, h, scroll_mode="metro"):
         data = getattr(self.flight, "data", None)

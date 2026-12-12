@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import requests
@@ -384,7 +384,46 @@ def _adb_times(section: dict[str, Any]) -> dict[str, Any]:
         "estimated": revised_local or predicted_local or revised_utc or predicted_utc,
         "actual_utc": runway_utc,
         "actual": runway_local or runway_utc,
+        # Kept apart so _normalise_aerodatabox can tell their live estimate
+        # from their statistical one. Never read by a clock.
+        "_has_revised": bool(revised_utc),
     }
+
+
+def _arrival_from_departure_delay(departure: dict[str, Any], arrival: dict[str, Any]) -> None:
+    """Carry a known departure delay onto an arrival that has no live estimate.
+
+    AeroDataBox's ``predictedTime`` is a forecast from the route's history, made
+    without today's departure. Before they publish a ``revisedTime`` for the
+    arrival, a flight that left an hour late still "arrives" early by its usual
+    margin: UA925 on 2026-12-12 left LHR 57 minutes late and the clock showed
+    19:52 against a real 21:07. The scheduled arrival plus the departure delay
+    is the better guess, and it lets the widget see the flight as late.
+    """
+    if arrival.get("_has_revised") or arrival.get("actual_utc"):
+        return
+    departure_scheduled = _parse_iso(departure.get("scheduled_utc"))
+    departure_moved = _parse_iso(departure.get("actual_utc") or (
+        departure.get("estimated_utc") if departure.get("_has_revised") else None
+    ))
+    arrival_scheduled = _parse_iso(arrival.get("scheduled_utc"))
+    if not (departure_scheduled and departure_moved and arrival_scheduled):
+        return
+    delay = departure_moved - departure_scheduled
+    if delay <= timedelta(0):
+        # Leaving early or on time says little about the arrival; their
+        # forecast, where there is one, is as good a guess as ours.
+        return
+
+    estimated = arrival_scheduled + delay
+    arrival["estimated_utc"] = estimated.isoformat()
+    # Display in the arrival airport's wall time, taken from the scheduled
+    # local string's own offset.
+    local_scheduled = _parse_iso(arrival.get("scheduled"))
+    if local_scheduled is not None:
+        arrival["estimated"] = (local_scheduled + delay).isoformat()
+    else:
+        arrival["estimated"] = estimated.isoformat()
 
 
 def _normalise_aerodatabox(row: dict[str, Any]) -> dict[str, Any]:
@@ -404,6 +443,9 @@ def _normalise_aerodatabox(row: dict[str, Any]) -> dict[str, Any]:
 
     departure = leg("departure")
     arrival = leg("arrival")
+    _arrival_from_departure_delay(departure, arrival)
+    departure.pop("_has_revised", None)
+    arrival.pop("_has_revised", None)
     label = str(row.get("number") or "").replace(" ", "").upper()
     airline = row.get("airline") if isinstance(row.get("airline"), dict) else {}
 
