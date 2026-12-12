@@ -17,10 +17,11 @@ class FlightWidget(Widget):
 
     Polling is event driven rather than periodic. AviationStack's free tier
     allows very few requests per month, so the widget sleeps until the next
-    moment the answer can actually have changed - shortly before departure,
-    shortly before arrival - instead of waking on a fixed interval. Nothing on
-    screen changes mid-flight: the progress bar is interpolated locally from the
-    departure and arrival times.
+    moment the answer can actually have changed instead of waking on a fixed
+    interval. Before departure it watches for takeoff, which is where delays
+    show up. Once airborne it checks three times: halfway, an hour before the
+    expected landing, and at the expected landing. The progress bar is
+    interpolated locally from the departure and arrival times in between.
     """
 
     TERMINAL_STATES = {"landed", "cancelled", "diverted", "incident"}
@@ -30,8 +31,12 @@ class FlightWidget(Widget):
     POLL_APPROACHING_LEAD = 2 * 3600      # wake this long before departure
     POLL_NEAR_DEPARTURE = 30 * 60
     POLL_AWAITING_TAKEOFF = 15 * 60       # departure time passed, still "scheduled"
-    POLL_ARRIVAL_LEAD = 30 * 60           # wake this long before arrival
-    POLL_NEAR_ARRIVAL = 15 * 60
+    POLL_ARRIVAL_CHECK = 3600             # in-flight check this long before landing
+    POLL_NEAR_ARRIVAL = 15 * 60           # past the expected landing, not yet landed
+    # An in-flight checkpoint this close is skipped for the next one, so a
+    # check that has just run is not repeated when a new ETA nudges it later.
+    POLL_CHECKPOINT_MARGIN = 10 * 60
+    HALFWAY_DONE_FRACTION = 0.4
     POLL_AFTER_LANDING = 3 * 3600         # hold the result, then look for the next leg
     POLL_NOT_FOUND = 6 * 3600
     POLL_UNKNOWN = 3600
@@ -275,15 +280,7 @@ class FlightWidget(Widget):
             return self.POLL_AFTER_LANDING
 
         if status == "active":
-            arrival = self._leg_timestamp("arrival")
-            # Once it is airborne nothing on the panel moves until it is nearly
-            # down, so this is the long sleep the schedule is built around.
-            if arrival is None:
-                return self.POLL_NEAR_ARRIVAL
-            # Nothing displayed changes while airborne, so sleep until shortly
-            # before arrival, when the ETA can still move.
-            lead = arrival - self.POLL_ARRIVAL_LEAD - now
-            return lead if lead > self.POLL_NEAR_ARRIVAL else self.POLL_NEAR_ARRIVAL
+            return self._in_flight_poll_delay(now)
 
         departure = self._leg_timestamp("departure")
         if departure is None:
@@ -296,6 +293,36 @@ class FlightWidget(Widget):
         if until_departure > self.POLL_APPROACHING_LEAD:
             return until_departure - self.POLL_APPROACHING_LEAD
         return self.POLL_NEAR_DEPARTURE
+
+    def _in_flight_poll_delay(self, now: float) -> float:
+        """Halfway, an hour out, then at the expected landing.
+
+        The arrival used is the current estimate, which falls back to the
+        schedule, so a flight running late is checked against when it will
+        really land. Checkpoints already passed, or too close to be worth a
+        separate request, give way to the next one; a short flight may only
+        get the landing check.
+        """
+        arrival = self._leg_timestamp("arrival")
+        if arrival is None:
+            return self.POLL_NEAR_ARRIVAL
+        departure = self._leg_timestamp("departure", prefer_actual=True)
+
+        checkpoints = []
+        if departure is not None and departure < arrival:
+            duration = arrival - departure
+            # A later ETA moves "halfway" later too; past this share of the
+            # flight the halfway check has already happened and is not redone.
+            if now - departure < duration * self.HALFWAY_DONE_FRACTION:
+                checkpoints.append(departure + duration / 2)
+        checkpoints.append(arrival - self.POLL_ARRIVAL_CHECK)
+        checkpoints.append(arrival)
+
+        for checkpoint in sorted(checkpoints):
+            if checkpoint - now >= self.POLL_CHECKPOINT_MARGIN:
+                return checkpoint - now
+        # At or past the expected landing and still not reported down.
+        return self.POLL_NEAR_ARRIVAL
 
     def _log(self, message):
         now = time.time()
