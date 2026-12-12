@@ -384,64 +384,91 @@ def _adb_times(section: dict[str, Any]) -> dict[str, Any]:
         "estimated": revised_local or predicted_local or revised_utc or predicted_utc,
         "actual_utc": runway_utc,
         "actual": runway_local or runway_utc,
-        # Kept apart so _normalise_aerodatabox can tell their live estimate
-        # from their statistical one. Never read by a clock.
+        # Private, for _derive_arrival_estimate; stripped before a clock sees
+        # the record. Their live estimate and their statistical forecast are
+        # different kinds of answer and are weighed differently.
         "_has_revised": bool(revised_utc),
+        "_predicted_utc": predicted_utc,
+        "_predicted": predicted_local or predicted_utc,
     }
 
 
-# Typical gate-to-takeoff time. A scheduled departure is the gate time, so this
-# much of the wait before a takeoff is normal and not delay.
+# Typical gate-to-takeoff time. A scheduled departure is a gate time, so this
+# much of the wait before takeoff is in the schedule already and is not delay.
 ADB_TAXI_OUT_ALLOWANCE = timedelta(minutes=20)
 
 
-def _arrival_from_departure_delay(departure: dict[str, Any], arrival: dict[str, Any]) -> None:
-    """Carry a known departure delay onto an arrival that has no live estimate.
+def _departure_delay(departure: dict[str, Any], airborne: bool) -> timedelta | None:
+    """How far behind schedule the departure is, gate time against gate time.
 
-    AeroDataBox's ``predictedTime`` is a forecast from the route's history, made
-    without today's departure. Before they publish a ``revisedTime`` for the
-    arrival, a flight that left an hour late still "arrives" early by its usual
-    margin: UA925 on 2026-12-12 left LHR 57 minutes late and the clock showed
-    19:52 against a real 21:07. The scheduled arrival plus the departure delay
-    is the better guess, and it lets the widget see the flight as late.
-
-    The schedule is gate to gate, but once the aircraft is up the times we get
-    are takeoff times: ``runwayTime``, and a ``revisedTime`` they move to match
-    it. Taxiing out is in the schedule, so it is taken off before the
-    difference counts as delay. Without that, UA925 the same day (wheels up
-    17:37, gate 17:17) read 76 minutes late and showed 21:32 against 21:07.
+    Once the aircraft is up, the times AeroDataBox has are takeoff times: their
+    ``runwayTime``, and a ``revisedTime`` they move to match it even when the
+    runway time has not arrived yet. Those are put back on a gate footing by
+    taking off a normal taxi. On the ground, their revised time is a gate
+    estimate and is used as it is. None when nothing says it has moved.
     """
-    if arrival.get("_has_revised") or arrival.get("actual_utc"):
-        return
-    departure_scheduled = _parse_iso(departure.get("scheduled_utc"))
-    arrival_scheduled = _parse_iso(arrival.get("scheduled_utc"))
-    if not (departure_scheduled and arrival_scheduled):
-        return
+    scheduled = _parse_iso(departure.get("scheduled_utc"))
+    if scheduled is None:
+        return None
     takeoff = _parse_iso(departure.get("actual_utc"))
+    if takeoff is None and airborne and departure.get("_has_revised"):
+        takeoff = _parse_iso(departure.get("estimated_utc"))
     if takeoff is not None:
-        delay = takeoff - departure_scheduled - ADB_TAXI_OUT_ALLOWANCE
-    elif departure.get("_has_revised"):
-        # Still on the ground: their revised time is a gate estimate.
+        return takeoff - scheduled - ADB_TAXI_OUT_ALLOWANCE
+    if departure.get("_has_revised"):
         revised = _parse_iso(departure.get("estimated_utc"))
-        if revised is None:
-            return
-        delay = revised - departure_scheduled
-    else:
+        return revised - scheduled if revised is not None else None
+    return None
+
+
+def _derive_arrival_estimate(departure: dict[str, Any], arrival: dict[str, Any], airborne: bool) -> None:
+    """The best arrival estimate available, and a note of where it came from.
+
+    In order: their live estimate (``revisedTime``) when they have one;
+    otherwise their forecast moved by today's departure delay; otherwise the
+    schedule moved by it; otherwise the forecast alone.
+
+    Their ``predictedTime`` forecasts from the route's history and ignores
+    today's departure: UA925 on 2026-12-12 left 57 minutes late and it still
+    said 19:52, the route's usual 23 minutes early. Adding the delay to the
+    forecast, not the schedule, keeps what the history knows about padding
+    (long flights make time up), and there is no jump at the on-time line:
+    a minute late moves the estimate a minute. Leaving early is not counted;
+    the aircraft waits for its slot.
+
+    ``estimate_basis`` records which rule answered, so a wrong ETA on a panel
+    can be traced to its cause.
+    """
+    if arrival.get("actual_utc"):
+        arrival["estimate_basis"] = "landed"
         return
-    if delay <= timedelta(0):
-        # Leaving early or on time says little about the arrival; their
-        # forecast, where there is one, is as good a guess as ours.
+    if arrival.get("_has_revised"):
+        arrival["estimate_basis"] = "provider"
         return
 
-    estimated = arrival_scheduled + delay
-    arrival["estimated_utc"] = estimated.isoformat()
-    # Display in the arrival airport's wall time, taken from the scheduled
-    # local string's own offset.
-    local_scheduled = _parse_iso(arrival.get("scheduled"))
-    if local_scheduled is not None:
-        arrival["estimated"] = (local_scheduled + delay).isoformat()
+    predicted_utc = _parse_iso(arrival.get("_predicted_utc"))
+    if predicted_utc is not None:
+        base_utc, base_local, basis = predicted_utc, arrival.get("_predicted"), "forecast"
     else:
-        arrival["estimated"] = estimated.isoformat()
+        base_utc = _parse_iso(arrival.get("scheduled_utc"))
+        base_local, basis = arrival.get("scheduled"), "schedule"
+    if base_utc is None:
+        arrival["estimate_basis"] = None
+        return
+
+    delay = _departure_delay(departure, airborne)
+    if delay is None or delay <= timedelta(0):
+        # Nothing to move it by. A forecast stands as the estimate; a bare
+        # schedule is not an estimate, so the field stays empty.
+        arrival["estimate_basis"] = "forecast" if basis == "forecast" else None
+        return
+
+    estimated_utc = base_utc + delay
+    arrival["estimated_utc"] = estimated_utc.isoformat()
+    # The arrival airport's wall time, from the base string's own offset.
+    local = _parse_iso(base_local)
+    arrival["estimated"] = (local + delay if local is not None else estimated_utc).isoformat(timespec="minutes")
+    arrival["estimate_basis"] = f"{basis}_plus_delay"
 
 
 def _normalise_aerodatabox(row: dict[str, Any]) -> dict[str, Any]:
@@ -461,14 +488,16 @@ def _normalise_aerodatabox(row: dict[str, Any]) -> dict[str, Any]:
 
     departure = leg("departure")
     arrival = leg("arrival")
-    _arrival_from_departure_delay(departure, arrival)
-    departure.pop("_has_revised", None)
-    arrival.pop("_has_revised", None)
+    status = _aerodatabox_status(row, departure, arrival)
+    _derive_arrival_estimate(departure, arrival, airborne=status == FLIGHT_STATUS_ACTIVE)
+    for section in (departure, arrival):
+        for key in [k for k in section if k.startswith("_")]:
+            del section[key]
     label = str(row.get("number") or "").replace(" ", "").upper()
     airline = row.get("airline") if isinstance(row.get("airline"), dict) else {}
 
     return {
-        "flight_status": _aerodatabox_status(row, departure, arrival),
+        "flight_status": status,
         "flight": {
             "iata": label or None,
             "icao": (str(airline.get("icao") or "").strip().upper() or None),

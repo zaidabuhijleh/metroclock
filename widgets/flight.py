@@ -18,10 +18,12 @@ class FlightWidget(Widget):
     Polling is event driven rather than periodic. AviationStack's free tier
     allows very few requests per month, so the widget sleeps until the next
     moment the answer can actually have changed instead of waking on a fixed
-    interval. Before departure it watches for takeoff, which is where delays
-    show up. Once airborne it checks three times: halfway, an hour before the
-    expected landing, and at the expected landing. The progress bar is
-    interpolated locally from the departure and arrival times in between.
+    interval. Before departure it checks two hours out, an hour out and at
+    departure, which is where delays show up, then every quarter hour until
+    takeoff. Once airborne it checks halfway, an hour before the expected
+    landing, and at the expected landing. The progress bar is interpolated
+    locally from the departure and arrival times in between. A takeoff or
+    landing that never gets reported is checked hourly, not quarter-hourly.
     """
 
     TERMINAL_STATES = {"landed", "cancelled", "diverted", "incident"}
@@ -29,7 +31,7 @@ class FlightWidget(Widget):
     # Poll schedule, in seconds.
     POLL_FAR_FROM_DEPARTURE = 6 * 3600
     POLL_APPROACHING_LEAD = 2 * 3600      # wake this long before departure
-    POLL_NEAR_DEPARTURE = 30 * 60
+    POLL_DEPARTURE_CHECK = 3600           # second check this long before departure
     POLL_AWAITING_TAKEOFF = 15 * 60       # departure time passed, still "scheduled"
     POLL_ARRIVAL_CHECK = 3600             # in-flight check this long before landing
     POLL_NEAR_ARRIVAL = 15 * 60           # past the expected landing, not yet landed
@@ -37,9 +39,14 @@ class FlightWidget(Widget):
     # check that has just run is not repeated when a new ETA nudges it later.
     POLL_CHECKPOINT_MARGIN = 10 * 60
     HALFWAY_DONE_FRACTION = 0.4
+    HOUR_OUT_DONE_WITHIN = 90 * 60
     POLL_AFTER_LANDING = 3 * 3600         # hold the result, then look for the next leg
     POLL_NOT_FOUND = 6 * 3600
     POLL_UNKNOWN = 3600
+    # Takeoff or landing this overdue, and still not reported, is the provider
+    # having lost the flight, not news every quarter hour: check hourly.
+    POLL_STALLED = 3600
+    STALLED_AFTER = 2 * 3600
     # How long after a passed departure time a still-"scheduled" answer stops
     # being believable.
     STALE_AFTER_DEPARTURE = 20 * 60
@@ -286,13 +293,31 @@ class FlightWidget(Widget):
         if departure is None:
             return self.POLL_UNKNOWN
         until_departure = departure - now
+        if until_departure <= -self.STALLED_AFTER:
+            return self.POLL_STALLED
         if until_departure <= 0:
             return self.POLL_AWAITING_TAKEOFF
         if until_departure > 12 * 3600:
             return self.POLL_FAR_FROM_DEPARTURE
-        if until_departure > self.POLL_APPROACHING_LEAD:
-            return until_departure - self.POLL_APPROACHING_LEAD
-        return self.POLL_NEAR_DEPARTURE
+        return self._before_departure_poll_delay(now, departure)
+
+    def _before_departure_poll_delay(self, now: float, departure: float) -> float:
+        """Two hours out, an hour out, then at departure.
+
+        Delays are announced in the last couple of hours, so those are the
+        checks that catch them. ``departure`` is the latest estimate, so once a
+        delay is known the remaining checks follow the new time. Within the
+        margin of departure it simply waits for departure itself, after which
+        the takeoff watch takes over.
+        """
+        checkpoints = (
+            departure - self.POLL_APPROACHING_LEAD,
+            departure - self.POLL_DEPARTURE_CHECK,
+        )
+        for checkpoint in checkpoints:
+            if checkpoint - now >= self.POLL_CHECKPOINT_MARGIN:
+                return checkpoint - now
+        return departure - now
 
     def _in_flight_poll_delay(self, now: float) -> float:
         """Halfway, an hour out, then at the expected landing.
@@ -315,13 +340,18 @@ class FlightWidget(Widget):
             # flight the halfway check has already happened and is not redone.
             if now - departure < duration * self.HALFWAY_DONE_FRACTION:
                 checkpoints.append(departure + duration / 2)
-        checkpoints.append(arrival - self.POLL_ARRIVAL_CHECK)
+        # Likewise the hour-out check: inside this window it has been done,
+        # and a later ETA does not call for another.
+        if arrival - now > self.HOUR_OUT_DONE_WITHIN:
+            checkpoints.append(arrival - self.POLL_ARRIVAL_CHECK)
         checkpoints.append(arrival)
 
         for checkpoint in sorted(checkpoints):
             if checkpoint - now >= self.POLL_CHECKPOINT_MARGIN:
                 return checkpoint - now
         # At or past the expected landing and still not reported down.
+        if now - arrival >= self.STALLED_AFTER:
+            return self.POLL_STALLED
         return self.POLL_NEAR_ARRIVAL
 
     def _log(self, message):
