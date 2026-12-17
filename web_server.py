@@ -221,10 +221,18 @@ class RuntimeState:
     @staticmethod
     def normalize_ambient_scene(scene):
         aliases = {
-            "city_night": "city_day",
             "forest": "sunset_trail",
             "winter_cabin": "alpine_cabin",
-            "space": "coral_reef",
+            # Scenes that were removed. A clock or app that still has one saved
+            # goes back to cycling through all of them.
+            "city_night": "auto",
+            "space": "auto",
+            "attractor_dust": "auto",
+            "biolume_bloom": "auto",
+            "caustic_lattice": "auto",
+            "city_day": "auto",
+            "coral_reef": "auto",
+            "kelp_current": "auto",
         }
         if scene in aliases:
             scene = aliases[scene]

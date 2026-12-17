@@ -57,6 +57,7 @@ Primary device status payload. Includes:
 - `device_id`: stable device identifier
 - `app_version`: app build/version string
 - `api_version`: API contract version
+- `hardware`: `esp32-s3` on ESP32 clocks; absent on a Pi
 - `write_auth_required`: boolean
 - Existing runtime/config/status fields:
   - `hostname`, `ip`, `display_mode`
@@ -67,6 +68,9 @@ Primary device status payload. Includes:
 ### `GET /api/settings`
 
 - Returns runtime-editable settings (secrets masked with `*_set` flags).
+- `TIMEZONE` (ESP32 clocks only): a zone name such as `America/New_York`, or a
+  POSIX TZ string. The app sets it during setup, from the clock's location. A Pi
+  uses its operating system's zone and ignores this key.
 
 ### `GET /api/clock/styles`
 
@@ -104,7 +108,8 @@ back to. `400` without an ssid, `503` if the Wi-Fi manager is unavailable.
 
 - `POST /api/restart` restarts the clock service only.
 - `POST /api/reboot` reboots the device.
-- `POST /api/shutdown` powers it off. Only physical access brings it back.
+- `POST /api/shutdown` powers it off. Only physical access brings it back:
+  a replug, or on an ESP32 clock also its button.
 - `POST /api/factory-reset` requires body `{"confirm": true}`, else `400`. Wipes
   settings, deregisters from the account, forgets Wi-Fi, takes a new device id,
   reboots.

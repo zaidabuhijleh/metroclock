@@ -143,25 +143,6 @@ def render_aurora_frame(tick, fps=8):
     return _field_image(palette, t, field, 8)
 
 
-def render_kelp_current_frame(tick, fps=8):
-    palette = [
-        (5, 21, 38), (8, 46, 62), (8, 82, 83), (12, 123, 103),
-        (31, 166, 120), (87, 205, 151), (159, 231, 184), (217, 247, 207),
-    ]
-    t = tick / fps
-
-    def field(x, y, _phase):
-        sweep = x + 0.22 * math.sin(5.5 * y + t * 0.36) + 0.08 * math.sin(13 * y - t * 0.22)
-        tide = y + 0.18 * math.sin(6 * x - t * 0.27)
-        eddy = math.sin(
-            10 * math.hypot(x + 0.12 * math.cos(t * 0.18), y - 0.05 * math.sin(t * 0.24))
-            - t * 0.39
-        )
-        return 1.05 * math.sin(8.5 * sweep + t * 0.31) + 0.62 * math.cos(7 * tide - t * 0.28) + 0.35 * eddy
-
-    return _field_image(palette, t, field, 7)
-
-
 def render_coral_mist_frame(tick, fps=8):
     palette = [
         (31, 18, 58), (73, 33, 91), (130, 46, 113), (195, 63, 118),
@@ -258,36 +239,6 @@ def render_contour_frame(tick, fps=8):
     return image
 
 
-def render_biolume_bloom_frame(tick, fps=8):
-    palette = [
-        (3, 10, 29), (8, 24, 55), (20, 33, 88), (34, 64, 122),
-        (22, 123, 135), (50, 188, 156), (132, 236, 190), (222, 255, 218),
-    ]
-    t = tick / fps
-    blobs = [
-        (14, 10, 8.5, 6.0, 0.19, 0.13, 0.0),
-        (35, 16, 11.5, 7.5, 0.14, 0.21, 1.7),
-        (52, 8, 7.5, 5.5, 0.23, 0.16, 3.4),
-        (22, 25, 9.0, 6.5, 0.17, 0.24, 4.8),
-        (58, 24, 8.0, 6.0, 0.11, 0.29, 2.5),
-    ]
-    image = Image.new("RGB", (W, H), palette[0])
-    pixels = image.load()
-    for y in range(H):
-        for x in range(W):
-            value = -1.2
-            for cx, cy, rx, ry, sx, sy, phase in blobs:
-                bx = cx + 5 * math.sin(t * sx + phase) + 2 * math.sin(t * 0.07 + phase)
-                by = cy + 4 * math.cos(t * sy + phase)
-                dx = (x - bx) / rx
-                dy = (y - by) / ry
-                value += 1.0 / (0.10 + dx * dx + dy * dy)
-            value += 0.22 * math.sin(x / 5 + y / 7 + t * 0.2)
-            index = max(0, min(len(palette) - 1, int((0.5 + 0.5 * math.tanh(value * 0.6 - 1.1)) * len(palette))))
-            pixels[x, y] = palette[index]
-    return image
-
-
 def render_cellular_reef_frame(tick, fps=8):
     palette = [
         (27, 14, 45), (64, 27, 75), (112, 38, 93), (178, 56, 101),
@@ -310,30 +261,6 @@ def render_cellular_reef_frame(tick, fps=8):
             else:
                 color = palette[min(6, band)]
             pixels[x, y] = color
-    return image
-
-
-def render_caustic_lattice_frame(tick, fps=8):
-    palette = [
-        (3, 13, 26), (5, 30, 45), (7, 58, 72), (11, 93, 105),
-        (26, 137, 143), (71, 185, 182), (149, 231, 221), (235, 255, 241),
-    ]
-    t = tick / fps
-    image = Image.new("RGB", (W, H), palette[0])
-    pixels = image.load()
-    for y in range(H):
-        ny = y / H
-        for x in range(W):
-            nx = x / W
-            shimmer = 0.0
-            for i, scale in enumerate((0.9, 1.25, 1.75)):
-                a = nx * math.tau * (scale + 0.2 * i) + t * (0.18 + i * 0.035) + i * 1.7
-                b = ny * math.tau * (1.15 + 0.17 * i) - t * (0.14 + i * 0.04)
-                curve = math.sin(a + 0.65 * math.sin(b)) + math.cos(b - 0.5 * math.sin(a))
-                shimmer += max(0.0, 1.0 - abs(curve) * 2.8)
-            tide = 0.25 + 0.22 * math.sin((x + y) / 11 + t * 0.22)
-            index = max(0, min(7, int((shimmer * 1.55 + tide) * 2.0)))
-            pixels[x, y] = palette[index]
     return image
 
 
@@ -514,35 +441,6 @@ def render_ridge_silk_frame(tick, fps=8):
     return image
 
 
-def render_attractor_dust_frame(tick, fps=8):
-    palette = [
-        (3, 6, 22), (12, 22, 59), (23, 61, 122), (30, 132, 173),
-        (91, 220, 183), (156, 124, 223), (244, 82, 137), (255, 190, 118),
-    ]
-    t = tick / fps
-    image = Image.new("RGB", (W, H), palette[0])
-    pixels = image.load()
-
-    a = -1.72 + 0.08 * math.sin(t * 0.07)
-    b = 1.82 + 0.07 * math.cos(t * 0.06)
-    c = -1.15 + 0.06 * math.sin(t * 0.05 + 2.0)
-    d = -1.48 + 0.05 * math.cos(t * 0.08 + 1.1)
-    x, y = 0.1, 0.0
-    for i in range(900):
-        x, y = math.sin(a * y) + c * math.cos(a * x), math.sin(b * x) + d * math.cos(b * y)
-        if i < 40:
-            continue
-        px = int(round(W / 2 + x * 13.5 + 3 * math.sin(t * 0.05)))
-        py = int(round(H / 2 + y * 7.5 + 2 * math.cos(t * 0.04)))
-        if 0 <= px < W and 0 <= py < H:
-            old = pixels[px, py]
-            color = palette[3 + (i // 130) % 5]
-            pixels[px, py] = tuple(min(255, old[j] + color[j] // 2) for j in range(3))
-            if i % 37 == 0 and px + 1 < W:
-                pixels[px + 1, py] = palette[4]
-    return image
-
-
 def thermal_frames(count=12):
     palette = [
         (16, 18, 58), (31, 39, 112), (68, 42, 142), (132, 43, 135),
@@ -643,21 +541,6 @@ def aurora_frames(count=12):
         )
 
     return [_field_frame(palette, f, count, field, 8) for f in range(count)]
-
-
-def kelp_current_frames(count=16):
-    palette = [
-        (5, 21, 38), (8, 46, 62), (8, 82, 83), (12, 123, 103),
-        (31, 166, 120), (87, 205, 151), (159, 231, 184), (217, 247, 207),
-    ]
-
-    def field(x, y, p):
-        sweep = x + 0.22 * math.sin(5.5 * y + p) + 0.08 * math.sin(13 * y - p)
-        tide = y + 0.18 * math.sin(6 * x - 0.8 * p)
-        eddy = math.sin(10 * math.hypot(x + 0.12 * math.cos(p), y - 0.05 * math.sin(p)) - p)
-        return 1.05 * math.sin(8.5 * sweep + p) + 0.62 * math.cos(7 * tide - p) + 0.35 * eddy
-
-    return [_field_frame(palette, f, count, field, 7) for f in range(count)]
 
 
 def coral_mist_frames(count=16):

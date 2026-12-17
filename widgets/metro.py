@@ -78,18 +78,18 @@ WMATA_WEBSITE_ROUTE_TO_LINE = {
 }
 
 WMATA_WEBSITE_STATION_IDS = {
-    # The WMATA website's GTFS station ids differ from the legacy prediction
-    # API station codes on the Green/Yellow segment around Georgia Ave.
-    "E01": "E01",  # Mt Vernon Sq
-    "E02": "E02",  # Shaw-Howard U
-    "E10": "E03",  # U Street
-    "E03": "E04",  # Columbia Heights
-    "E04": "E05",  # Georgia Av-Petworth
-    "E05": "E06",  # Fort Totten
-    "E06": "E07",  # West Hyattsville
-    "E07": "E08",  # Hyattsville Crossing
-    "E08": "E09",  # College Park-U of Md
-    "E09": "E10",  # Greenbelt
+    # wmata.com's ridertools API uses the legacy station code as the station
+    # id, except at transfer stations, which have one combined id for both
+    # codes (checked against wmata.com, Dec 2026). Codes not listed map to
+    # themselves.
+    "A01": "A01_C01",  # Metro Center
+    "C01": "A01_C01",
+    "B01": "B01_F01",  # Gallery Place
+    "F01": "B01_F01",
+    "D03": "D03_F03",  # L'Enfant Plaza
+    "F03": "D03_F03",
+    "B06": "B06_E06",  # Fort Totten
+    "E06": "B06_E06",
 }
 
 
@@ -235,9 +235,14 @@ class MetroWidget(Widget):
         valid = []
         any_success = False
 
+        fetched_ids = set()
         for station_code in station_codes:
+            website_station_id = self._wmata_website_station_id(station_code)
+            # Both codes of a transfer station share one website id.
+            if website_station_id in fetched_ids:
+                continue
+            fetched_ids.add(website_station_id)
             try:
-                website_station_id = self._wmata_website_station_id(station_code)
                 url = (
                     "https://www.wmata.com/ridertools/api/station/"
                     f"WMATA_RAIL_BUS_GTFS_STATIC%3ASTN_{website_station_id}?v=1"
