@@ -344,18 +344,33 @@ def _aerodatabox_flight(number: str, settings: Any) -> dict[str, Any] | None:
     return _normalise_aerodatabox(_closest_leg(rows))
 
 
+# A leg this long past its arrival time isn't in the air, whatever its status
+# says: its landing was never reported.
+ADB_OVERDUE_LIMIT_SECONDS = 4 * 3600
+
+
 def _closest_leg(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """The leg a viewer means by "this flight number" right now.
 
-    A number can return several days of legs. The one in the air beats one that
-    has landed, and otherwise the nearest departure to now wins.
+    A number can return several days of legs, and some fly two a day. The one in
+    the air wins, even when the next one leaves sooner than this one left; with
+    none in the air, the nearest departure to now does.
     """
-    def sort_key(row: dict[str, Any]):
-        departure = row.get("departure") if isinstance(row.get("departure"), dict) else {}
-        times = _adb_times(departure)
-        moment = _parse_iso(times.get("actual_utc") or times.get("estimated_utc") or times.get("scheduled_utc"))
-        distance = abs(moment.timestamp() - time.time()) if moment else float("inf")
-        return distance
+    now = time.time()
+
+    def sort_key(row: dict[str, Any]) -> tuple[bool, float]:
+        departure = _adb_times(row["departure"]) if isinstance(row.get("departure"), dict) else {}
+        arrival = _adb_times(row["arrival"]) if isinstance(row.get("arrival"), dict) else {}
+        left = _parse_iso(departure.get("actual_utc") or departure.get("estimated_utc") or departure.get("scheduled_utc"))
+        due = _parse_iso(arrival.get("estimated_utc") or arrival.get("scheduled_utc"))
+        planned = _parse_iso(departure.get("scheduled_utc"))
+        if due and left and planned and not arrival.get("estimated_utc"):
+            due += max(left - planned, timedelta(0))  # it left late, so it's due late
+        in_the_air = (
+            _aerodatabox_status(row, departure, arrival) == FLIGHT_STATUS_ACTIVE
+            and (due is None or now - due.timestamp() < ADB_OVERDUE_LIMIT_SECONDS)
+        )
+        return not in_the_air, abs(left.timestamp() - now) if left else float("inf")
 
     return min(rows, key=sort_key)
 
